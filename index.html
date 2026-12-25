@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Optimus</title>
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@700&family=IBM+Plex+Mono&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+html{background:#0a0505}
+body{margin:0 auto;max-width:420px;min-height:100vh;padding:16px 16px 90px;color:#f3ede4;font:14px 'IBM Plex Mono',monospace;background:linear-gradient(165deg,#0a0505 45%,#8f1d17 90%,#e8342b) fixed}
+h1,h2{font-family:Oswald,Impact,sans-serif;text-transform:uppercase;margin:6px 0}
+h1{font-size:52px}
+button,input,select,textarea,.go{font:inherit;width:100%;padding:13px;margin:5px 0;border:1px solid #f3ede4;background:#0a0505aa;color:inherit;display:block;text-align:center;text-decoration:none}
+section{display:none}section.on{display:block}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.grid button{margin:0;padding:18px 6px}
+#talk{position:relative;width:220px;height:220px;margin:4px auto;border:0;background:none}
+#orb{position:absolute;inset:0;width:100%;height:100%}
+#talk span{position:relative;font:700 28px Oswald,sans-serif;text-shadow:0 0 8px #000}
+.red{background:#f3ede4;color:#b3120c;font-weight:700}
+#log{white-space:pre-wrap}
+li{margin:8px 0}li button{display:inline;width:auto;padding:4px 10px;margin-left:8px}
+nav{position:fixed;bottom:0;left:0;right:0;background:#0a0505;display:flex;overflow-x:auto}
+nav button{border:0;margin:0;min-width:72px}nav button.on{color:#ff6b5e}
+video,#cv{display:none}#bpm{font:700 72px Oswald,sans-serif;text-align:center}
+#dark{display:none;position:fixed;inset:0;background:#000;z-index:5}
+</style></head><body>
+<h1>Optimus</h1>
+<div id="act"></div><div id="log" aria-live="polite"></div>
+
+<section id="Home" class="on">
+<button id="talk"><canvas id="orb" width="440" height="440"></canvas><span>Talk</span></button>
+<button id="wake">Turn on "Hey Optimus"</button>
+<input id="typed" placeholder="Type to Optimus, then press Enter">
+<div class="grid">
+<button data-go="Pulse">Heart check</button><button data-go="Plan">My schedule</button>
+<button data-go="Calls">Calls</button><button data-go="Routes">Routes and distance</button>
+<button data-go="SOS">SOS setup</button><button data-go="Train">Train Optimus</button>
+</div></section>
+
+<section id="Pulse"><h2>Heart check</h2>
+<p>Cover the back camera and flash lightly with a fingertip. Stay still for 20 seconds. This is an estimate, not a medical test.</p>
+<div id="bpm">--</div><button id="measure" class="red">Start check</button>
+<video id="vid" playsinline muted></video><canvas id="cv" width="40" height="40"></canvas></section>
+
+<section id="Plan"><h2>My schedule</h2>
+<input id="ptime" type="time" aria-label="Time"><input id="ptask" placeholder="Wake up, read the Bible, meeting">
+<button id="padd">Add to daily schedule</button><ul id="plist"></ul>
+<p>Alerts work only while this page is open and the screen is on.</p></section>
+
+<section id="Calls"><h2>Calls</h2>
+<input id="cname" placeholder="Name"><input id="cnum" type="tel" placeholder="Phone number">
+<button id="cadd">Save contact</button><ul id="clist"></ul></section>
+
+<section id="Routes"><h2>Routes and distance</h2>
+<input id="dest" placeholder="Where are you going?"><button id="route">Get distance and route</button></section>
+
+<section id="SOS"><h2>SOS</h2>
+<input id="nums" type="tel" placeholder="SOS phone number"><button id="sos" class="red">Send SOS</button></section>
+
+<section id="Train"><h2>Train Optimus</h2>
+<textarea id="notes" rows="6" placeholder="Tell me about you: your routine, how to address you, what you like"></textarea>
+<input id="key" type="password" placeholder="Free Gemini API key (smart replies and human voice)">
+<select id="voice" aria-label="Voice"><option>Charon</option><option>Orus</option><option>Iapetus</option><option>Puck</option></select>
+<select id="phone" aria-label="Backup phone voice"></select>
+<button id="test">Hear this voice</button>
+<p>Your key stays in this browser. Your questions, notes and spoken replies go to Google when a key is added.</p></section>
+
+<nav></nav><div id="dark"></div>
+<script>
+const $=id=>document.getElementById(id);
+const load=(k,d)=>{try{return JSON.parse(localStorage['o_'+k])??d}catch(e){return d}};
+const save=(k,v)=>{try{localStorage['o_'+k]=JSON.stringify(v)}catch(e){}};
+let playing=false,wakeOn=false,ear,awakeUntil=0;
+let plan=load('plan',[]),people=load('people',[]),ac,src;
+
+function go(id){
+  document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id==id));
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.textContent==id));
+  scrollTo(0,0);
+}
+['Home','Pulse','Plan','Calls','Routes','SOS','Train'].forEach(n=>{const b=document.createElement('button');b.textContent=n;b.onclick=()=>go(n);document.querySelector('nav').append(b)});
+go('Home');
+document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>go(b.dataset.go));
+addEventListener('pointerdown',()=>{ac=ac||new AudioContext();ac.resume()});
+for(const id of ['notes','key','voice','nums']){$(id).value=load(id,$(id).value);$(id).onchange=()=>save(id,$(id).value)}
+
+function action(label,url){
+  const a=document.createElement('a');a.className='go red';a.textContent=label;a.href=url;a.target='_blank';
+  $('act').replaceChildren(a);
+}
+async function gemini(model,body){
+  const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':$('key').value.trim()},body:JSON.stringify(body)});
+  if(!r.ok)throw new Error(r.status);
+  const parts=(await r.json()).candidates[0].content.parts;return parts.find(p=>p.inlineData||p.text);
+}
+let coolUntil=0;
+const english=()=>speechSynthesis.getVoices().filter(v=>v.lang.startsWith('en'));
+function fillVoices(){
+  const list=english();if(!list.length)return;
+  const saved=load('phone','')||(list.find(v=>/\bmale|rjs|gbd/i.test(v.name+v.voiceURI))||list.find(v=>/en.(GB|NG)/.test(v.lang))||list[0]).voiceURI;
+  $('phone').replaceChildren(...list.map(v=>new Option('Backup: '+v.name,v.voiceURI,false,v.voiceURI==saved)));
+}
+speechSynthesis.onvoiceschanged=fillVoices;fillVoices();
+$('phone').onchange=()=>{save('phone',$('phone').value);plain('This is my backup voice, Boss')};
+function plain(text){
+  const u=new SpeechSynthesisUtterance(text),v=english().find(v=>v.voiceURI==$('phone').value);
+  if(v){u.voice=v;u.lang=v.lang}
+  u.pitch=.75;speechSynthesis.speak(u);
+}
+async function say(text){
+  $('log').textContent=text;speechSynthesis.cancel();try{src&&src.stop()}catch(e){}
+  if(!$('key').value||!ac||Date.now()<coolUntil)return plain(text);
+  try{
+    const p=await gemini('gemini-3.8-flash-tts',{contents:[{parts:[{text}]}],generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:$('voice').value}}}}});
+    const raw=atob(p.inlineData.data),n=raw.length>>1,buf=ac.createBuffer(1,n,24000),d=buf.getChannelData(0);
+    for(let i=0;i<n;i++){let s=raw.charCodeAt(2*i)|raw.charCodeAt(2*i+1)<<8;d[i]=(s>32767?s-65536:s)/32768}
+    src=ac.createBufferSource();playing=true;src.onended=()=>playing=false;src.buffer=buf;const g=ac.createGain(),end=ac.currentTime+buf.duration;g.gain.setValueAtTime(1,Math.max(ac.currentTime,end-.15));g.gain.linearRampToValueAtTime(0,end);src.connect(g).connect(ac.destination);src.start();
+  }catch(e){if(e.message=='429')coolUntil=Date.now()+60000;$('log').textContent=text+'\n(Using backup voice for now)';plain(text)}
+}
+
+function list(el,items,label,del){
+  $(el).replaceChildren(...items.map((x,i)=>{const li=document.createElement('li'),b=document.createElement('button');li.textContent=label(x);b.textContent='Remove';b.onclick=()=>del(i);li.append(b);return li}));
+}
+function draw(){
+  list('plist',plan,p=>p.time+'  '+p.task,i=>{plan.splice(i,1);save('plan',plan);draw()});
+  list('clist',people,p=>p.name+'  '+p.num,i=>{people.splice(i,1);save('people',people);draw()});
+  [...$('clist').children].forEach((li,i)=>{const b=document.createElement('button');b.textContent='Call';b.onclick=()=>call(people[i].name);li.append(b)});
+}
+function addPlan(time,task){plan.push({time,task});plan.sort((a,b)=>a.time.localeCompare(b.time));save('plan',plan);draw();say(`Added ${task} at ${time}, Boss`)}
+$('padd').onclick=()=>$('ptime').value&&$('ptask').value?addPlan($('ptime').value,$('ptask').value):say('Add a time and a task');
+$('cadd').onclick=()=>{if(!$('cname').value||!$('cnum').value)return say('Add a name and number');people.push({name:$('cname').value,num:$('cnum').value});save('people',people);draw();say('Contact saved')};
+setInterval(()=>{const d=new Date(),now=d.toTimeString().slice(0,5),day=d.toDateString();
+  for(const p of plan)if(p.time==now&&p.day!=day){p.day=day;save('plan',plan);ring(p.task);const m=p.task.match(/^call (.+)/i);if(m)call(m[1])}},5000);
+
+let ringer,lock;
+async function awake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
+addEventListener('pointerdown',awake,{once:true});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)awake()});
+function beep(){if(!ac)return;const o=ac.createOscillator();o.frequency.value=880;o.connect(ac.destination);o.start();o.stop(ac.currentTime+.4)}
+function ring(task){
+  clearInterval(ringer);ringer=setInterval(beep,900);go('Home');
+  const b=document.createElement('button');b.className='red';b.textContent='Stop alarm: '+task;
+  b.onclick=()=>{clearInterval(ringer);b.remove();say('Boss, it is time: '+task)};
+  document.body.insertBefore(b,$('log'));
+  setTimeout(()=>clearInterval(ringer),60000);
+}
+let cam;
+async function torch(on){
+  cam?.getTracks().forEach(t=>t.stop());cam=null;
+  if(!on)return say('Flashlight off');
+  try{cam=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+    await cam.getVideoTracks()[0].applyConstraints({advanced:[{torch:true}]});say('Flashlight on')}
+  catch(e){cam?.getTracks().forEach(t=>t.stop());say('I could not turn on the flashlight in this browser')}
+}
+function call(who){
+  const p=people.find(p=>p.name.toLowerCase().includes(who.toLowerCase()));
+  const num=p?p.num:/^\+?[\d ]{5,}$/.test(who)&&who;
+  if(!num){go('Calls');return say('Save that contact first')}
+  action('Confirm call to '+(p?p.name:num),'tel:'+num.replace(/ /g,''));say('Tap to confirm the call');
+}
+function route(to){
+  if(!to)return say('Where are we going?');
+  action('Open route to '+to,'https://www.google.com/maps/dir/?api=1&destination='+encodeURIComponent(to));
+  say('Google Maps will show the distance and fastest route');
+}
+$('route').onclick=()=>route($('dest').value);
+
+function sos(){
+  const n=$('nums').value.trim();
+  if(!n){go('SOS');return say('Add an SOS number first')}
+  say('Getting your location');
+  const done=loc=>{action('Open SOS message, then press send',`sms:${n}?body=${encodeURIComponent('SOS. Please call me. '+loc)}`);
+    $('dark').style.display='block';setTimeout(()=>$('dark').style.display='none',1500)};
+  navigator.geolocation.getCurrentPosition(p=>done(`https://maps.google.com/?q=${p.coords.latitude},${p.coords.longitude}`),e=>{done('Location unavailable.');say(e.code==1?'Location is blocked. Allow it for this site in Chrome settings. You can still send the message':'I could not find your location. Turn on GPS. You can still send the message')},{timeout:15000,maximumAge:120000,enableHighAccuracy:true});
+}
+$('sos').onclick=sos;
+
+let measuring;
+$('measure').onclick=async()=>{
+  if(measuring)return;measuring=true;
+  let stream;
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+    const v=$('vid');v.srcObject=stream;await v.play();
+    try{await stream.getVideoTracks()[0].applyConstraints({advanced:[{torch:true}]})}catch(e){}
+    const c=$('cv').getContext('2d',{willReadFrequently:true}),data=[],start=performance.now();
+    let covered=0;
+    while(performance.now()-start<23000){
+      await new Promise(requestAnimationFrame);
+      c.drawImage(v,0,0,40,40);const px=c.getImageData(0,0,40,40).data;
+      let r=0,g=0;for(let i=0;i<px.length;i+=4){r+=px[i];g+=px[i+1]}
+      const t=(performance.now()-start)/1000;
+      $('bpm').textContent=Math.ceil(23-t)+'s';
+      if(t>3){data.push([t,g/1600]);if(r>g*1.6)covered++}
+    }
+    // resample to 30 per second, remove slow drift, then find the repeating beat
+    const x=[];for(let t=3,j=0;t<23;t+=1/30){while(j<data.length-1&&data[j][0]<t)j++;x.push(data[j][1])}
+    const y=x.map((v,i)=>{const w=x.slice(Math.max(0,i-15),i+16);return v-w.reduce((a,b)=>a+b)/w.length});
+    const energy=y.reduce((a,b)=>a+b*b,0),scores=[];
+    for(let lag=10;lag<=45;lag++){let s=0;for(let i=lag;i<y.length;i++)s+=y[i]*y[i-lag];scores[lag]=s/(energy||1)}
+    let best=0;
+    for(let lag=11;lag<45;lag++)if(scores[lag]>.3&&scores[lag]>=scores[lag-1]&&scores[lag]>=scores[lag+1]){best=lag;break}
+    if(covered<data.length*.8||!best){$('bpm').textContent='--';say('I could not get a clear reading. Cover the camera and hold still')}
+    else{const bpm=Math.round(1800/best);$('bpm').textContent=bpm;say(`About ${bpm} beats per minute`)}
+  }catch(e){$('bpm').textContent='--';say('I could not use the camera. Allow camera access')}
+  stream?.getTracks().forEach(t=>t.stop());measuring=false;
+};
+
+const chat=[];
+async function handle(raw){
+  const t=raw.toLowerCase().replace(/a\.m\./g,'am').replace(/p\.m\./g,'pm').trim();
+  let m;$('act').replaceChildren();
+  if(/\bs\.?o\.?s\b/.test(t))return sos();
+  if(/flash ?light|torch/.test(t))return torch(!/\boff\b/.test(t));
+  if(m=t.match(/(?:alarm|remind).*?\bin (\d+) min/)){const d=new Date(Date.now()+m[1]*60000);return addPlan(d.toTimeString().slice(0,5),(t.match(/to (.+?)(?= in )/)||[])[1]||'alarm')}
+  if(m=t.match(/(?:nearest|closest) (.+)|(?:find|locate) (.+?) (?:near me|nearby|around me)/)){const q=(m[1]||m[2]).replace(/[?.]|near me|to me/g,'').trim();
+    action('See '+q+' near you','https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(q+' near me'));return say('Tap to see the nearest ones and their distance')}
+  if(/heart (rate|check)|my pulse/.test(t)){go('Pulse');return say('Cover the camera, then tap start check')}
+  if(/alarm|remind|wake me/.test(t)&&(m=t.match(/\b(\d{1,2})(?:[:. ]?(\d{2}))?\s*(am|pm)\b/))&&+m[1]>=1&&+m[1]<=12&&+(m[2]||0)<60){
+    const time=String(+m[1]%12+(m[3]=='pm'?12:0)).padStart(2,'0')+':'+(m[2]||'00');
+    return addPlan(time,(t.match(/to (.+?)(?= at | by |$)/)||[])[1]||'alarm')}
+  if(m=t.match(/^call (.+)/))return call(m[1]);
+  if(m=t.match(/(?:route|navigate|directions|distance) to (.+)/))return route(m[1]);
+  if(m=raw.match(/^remember (.+)/i)){$('notes').value+='\n'+m[1];save('notes',$('notes').value);return say('I will remember that')}
+  if(!$('key').value)return say('Add your free Gemini key under Train, and I can answer that');
+  $('log').textContent='Thinking...';
+  chat.push({role:'user',parts:[{text:raw}]});
+  const body={systemInstruction:{parts:[{text:`You are Optimus, a smart, warm personal assistant. Call the user Boss. Answer the question directly, follow the conversation, and keep it short enough to speak (one to four sentences). If unsure, say so. You cannot perform actions from this chat, so never claim you did. Time: ${new Date()}. Notes: ${$('notes').value}. Schedule: ${plan.map(p=>p.time+' '+p.task).join('; ')}`}]},contents:chat.slice(-11)};
+  try{
+    let p;
+    try{p=await gemini('gemini-3.8-flash',body)}catch(e){p=await gemini('gemini-3.5-flash-lite',body)}
+    chat.push({role:'model',parts:[{text:p.text}]});say(p.text);
+  }catch(e){chat.pop();say(e.message=='429'?'I have hit the free limit. Give me a minute':'I could not reach my brain. Check the key and your network')}
+}
+$('typed').onkeydown=e=>{if(e.key=='Enter'&&e.target.value.trim()){handle(e.target.value);e.target.value=''}};
+$('test').onclick=()=>say('Hello Boss, I am Optimus. How does this sound?');
+
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;let rec;
+$('talk').onclick=()=>{
+  if(!SR)return say('Voice input is not supported here. Type instead');
+  if(rec)return rec.stop();
+  try{ear&&ear.abort()}catch(e){}
+  speechSynthesis.cancel();rec=new SR();rec.lang='en-NG';
+  rec.onresult=e=>handle(e.results[0][0].transcript);
+  rec.onerror=e=>$('log').textContent='Microphone problem: '+e.error;
+  rec.onend=()=>{rec=null;$('talk').classList.remove('on');listenForName()};
+  rec.start();$('talk').classList.add('on');
+};
+
+function listenForName(){
+  if(!wakeOn||ear||rec||document.hidden)return;
+  ear=new SR();ear.lang='en-NG';ear.continuous=true;
+  ear.onresult=e=>{
+    const r=e.results[e.results.length-1];
+    if(!r.isFinal||playing||speechSynthesis.speaking)return;
+    const said=r[0].transcript.trim(),m=said.match(/\boptimus\b[,.!?]?\s*(.*)/i);
+    if(Date.now()<awakeUntil&&/that'?s all|stop listening|goodbye/i.test(said)){awakeUntil=0;return say('Okay, Boss')}
+    if(m){if(m[1]){awakeUntil=Date.now()+90000;handle(m[1])}else{awakeUntil=Date.now()+90000;say('Yes, Boss')}}
+    else if(Date.now()<awakeUntil){awakeUntil=Date.now()+90000;handle(said)}
+  };
+  ear.onerror=e=>{if(e.error=='not-allowed'||e.error=='service-not-allowed'){setWake(false);$('log').textContent='Allow the microphone, then turn Hey Optimus on again'}};
+  ear.onend=()=>{ear=null;setTimeout(listenForName,500)};
+  try{ear.start()}catch(e){ear=null}
+}
+function setWake(on){
+  wakeOn=on;$('wake').textContent=on?'"Hey Optimus" is on. Tap to stop':'Turn on "Hey Optimus"';
+  if(on)listenForName();else try{ear&&ear.abort()}catch(e){}
+}
+$('wake').onclick=()=>SR?setWake(!wakeOn):say('Voice input is not supported here');
+document.addEventListener('visibilitychange',listenForName);
+
+const c=$('orb').getContext('2d');
+const P=Array.from({length:600},(_,i)=>{const y=1-i/300,r=Math.sqrt(1-y*y),a=i*2.4;return[r*Math.cos(a),y,r*Math.sin(a)]});
+let a=0;(function spin(){a+=$('talk').classList.contains('on')?.035:.006;c.clearRect(0,0,440,440);
+  for(const[x,y,z]of P){const X=x*Math.cos(a)-z*Math.sin(a),Z=x*Math.sin(a)+z*Math.cos(a);c.fillStyle=`rgba(255,200,180,${.55+Z*.45})`;c.fillRect(220+X*180,220+y*180,3+Z,3+Z)}
+  requestAnimationFrame(spin)})();
+draw();
+</script></body></html>
